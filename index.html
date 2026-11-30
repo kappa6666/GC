@@ -19,9 +19,23 @@
         .subtitle {
             color: #94a3b8;
             font-size: 0.9em;
-            margin-bottom: 20px;
+            margin-bottom: 14px;
             line-height: 1.5;
         }
+        .server-alert {
+            background: rgba(239, 68, 68, 0.15);
+            border: 1px solid #ef4444;
+            color: #fca5a5;
+            padding: 12px 16px;
+            border-radius: 10px;
+            margin-bottom: 16px;
+            font-size: 0.88em;
+            line-height: 1.5;
+            display: flex;
+            align-items: flex-start;
+            gap: 10px;
+        }
+        .server-alert strong { color: #f87171; }
         .card {
             background: #1e293b;
             border-radius: 10px;
@@ -148,6 +162,15 @@
         <div id="main-app" class="hidden">
             <h2>Monitoring Koneksi Pelanggan</h2>
             <div class="subtitle" id="last-update">Menghubungkan ke broker MQTT...</div>
+
+            <div id="server-offline-alert" class="server-alert hidden">
+                <div>⚠️</div>
+                <div id="server-alert-text">
+                    <strong>Server Pengirim (server.py) OFF / Tidak Mengirim Data</strong><br>
+                    Belum ada data baru masuk dari laptop. Data di bawah adalah catatan terakhir.
+                </div>
+            </div>
+
             <p class="hint">Tekan salah satu kartu pelanggan untuk melihat lima hasil ping terakhir.</p>
 
             <div id="list-container"></div>
@@ -158,8 +181,11 @@
         const CONTROL_API_URL = "https://api.github.com/repos/kappa6666/tes/contents/1d1.txt";
         const CONTROL_RAW_URL = "https://raw.githubusercontent.com/kappa6666/tes/main/1d1.txt";
         
-        const TOPIC = "monitoring/gc_surabaya_rahasia_998877/status";
+        const TOPIC = "monitoring/gc_surabaya_rahasia_998878/status";
         const BROKER_URL = "wss://broker.emqx.io:8084/mqtt";
+
+        // Batas toleransi 25 detik (karena server.py mengirim tiap 10 detik)
+        const SERVER_TIMEOUT_MS = 25000;
 
         const loadingScreen = document.getElementById("loading-screen");
         const maintenanceScreen = document.getElementById("maintenance-screen");
@@ -167,14 +193,55 @@
         const statusEl = document.getElementById("last-update");
         const listContainer = document.getElementById("list-container");
         const debugStatus = document.getElementById("debug-status");
+        const serverAlertBox = document.getElementById("server-offline-alert");
+        const serverAlertText = document.getElementById("server-alert-text");
 
         let latestData = [];
         let selectedIp = null;
         let mqttClient = null;
         let currentSystemState = null;
 
+        let lastMessageTime = null;
+        let mqttConnectedAt = null;
+        let lastLaptopTimestamp = "-";
+
+        function formatDurasi(ms) {
+            const totalDetik = Math.floor(ms / 1000);
+            const menit = Math.floor(totalDetik / 60);
+            const detik = totalDetik % 60;
+            return menit > 0 ? `${menit} menit ${detik} detik` : `${detik} detik`;
+        }
+
+        function checkServerHeartbeat() {
+            if (currentSystemState !== "on") return;
+
+            const now = Date.now();
+
+            // Kondisi 1: Data pernah masuk, lalu berhenti lebih dari 25 detik
+            if (lastMessageTime !== null) {
+                const diffMs = now - lastMessageTime;
+                if (diffMs > SERVER_TIMEOUT_MS) {
+                    serverAlertText.innerHTML = `
+                        <strong>Server Pengirim (server.py) OFF / Tidak Mengirim Data</strong><br>
+                        Tidak ada update selama <b>${formatDurasi(diffMs)}</b> (Update terakhir: ${lastLaptopTimestamp}). 
+                        Status di bawah mungkin sudah tidak aktual.
+                    `;
+                    serverAlertBox.classList.remove("hidden");
+                } else {
+                    serverAlertBox.classList.add("hidden");
+                }
+            } 
+            // Kondisi 2: Baru buka web, broker terkoneksi > 15 detik, tapi server.py belum mengirim data
+            else if (mqttConnectedAt !== null && (now - mqttConnectedAt) > 15000) {
+                serverAlertText.innerHTML = `
+                    <strong>Server Pengirim (server.py) Sedang OFF</strong><br>
+                    Terhubung ke broker MQTT, namun <code>server.py</code> di laptop belum mengirim data apa pun.
+                `;
+                serverAlertBox.classList.remove("hidden");
+            }
+        }
+
         async function fetchControlText() {
-            // 1. Coba lewat GitHub API dulu (real-time tanpa cache)
             try {
                 const apiRes = await fetch(`${CONTROL_API_URL}?ref=main&_=${Date.now()}`, {
                     headers: { "Accept": "application/vnd.github.v3+json" },
@@ -184,11 +251,8 @@
                     const data = await apiRes.json();
                     return atob(data.content.replace(/\s/g, "")).trim().toLowerCase();
                 }
-            } catch (e) {
-                // Lanjut ke fallback raw
-            }
+            } catch (e) {}
 
-            // 2. Fallback ke Raw GitHub (jika API terkena rate-limit 60/jam)
             const rawRes = await fetch(`${CONTROL_RAW_URL}?t=${Date.now()}`, {
                 cache: "no-store"
             });
@@ -246,13 +310,17 @@
 
         function initMQTT() {
             statusEl.innerText = "Menghubungkan ke broker MQTT...";
+            mqttConnectedAt = null;
+            lastMessageTime = null;
+
             mqttClient = mqtt.connect(BROKER_URL, {
                 reconnectPeriod: 3000,
                 connectTimeout: 10000
             });
 
             mqttClient.on("connect", () => {
-                statusEl.innerText = "Terhubung ke broker. Menunggu data dari laptop...";
+                mqttConnectedAt = Date.now();
+                statusEl.innerText = "Terhubung ke broker. Menunggu data dari server.py...";
                 mqttClient.subscribe(TOPIC, (err) => {
                     if (err) {
                         statusEl.innerText = "Gagal subscribe topik: " + err.message;
@@ -277,8 +345,11 @@
                 if (currentSystemState !== "on") return;
                 try {
                     const payload = JSON.parse(message.toString());
-                    statusEl.innerText = "Update terakhir dari laptop: " +
-                        (payload.updated_at || "-");
+                    lastMessageTime = Date.now();
+                    lastLaptopTimestamp = payload.updated_at || "-";
+
+                    statusEl.innerText = "Update terakhir dari laptop: " + lastLaptopTimestamp;
+                    serverAlertBox.classList.add("hidden");
 
                     latestData = Array.isArray(payload.data) ? payload.data : [];
                     renderCards();
@@ -391,6 +462,7 @@
 
         checkSystemSwitch();
         setInterval(checkSystemSwitch, 45000);
+        setInterval(checkServerHeartbeat, 3000);
     </script>
 </body>
 </html>
