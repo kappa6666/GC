@@ -6,86 +6,367 @@
     <title>Monitoring Ping GC</title>
     <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
     <style>
-        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #0f172a; color: #f8fafc; padding: 20px; margin: 0; }
+        * { box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+            background: #0f172a;
+            color: #f8fafc;
+            padding: 20px;
+            margin: 0;
+        }
         .container { max-width: 700px; margin: auto; }
         h2 { margin-bottom: 5px; }
-        .subtitle { color: #94a3b8; font-size: 0.9em; margin-bottom: 20px; line-height: 1.5; }
-        .card { background: #1e293b; border-radius: 10px; padding: 15px 20px; margin-bottom: 12px; display: flex; justify-content: space-between; align-items: center; border-left: 5px solid #64748b; }
+        .subtitle {
+            color: #94a3b8;
+            font-size: 0.9em;
+            margin-bottom: 20px;
+            line-height: 1.5;
+        }
+        .card {
+            background: #1e293b;
+            border-radius: 10px;
+            padding: 15px 20px;
+            margin-bottom: 12px;
+            display: block;
+            border-left: 5px solid #64748b;
+            cursor: pointer;
+            gap: 12px;
+            transition: background 0.15s ease;
+        }
+        .card:hover { background: #26364d; }
         .card.online { border-left-color: #22c55e; }
         .card.offline { border-left-color: #ef4444; }
+        .card.selected {
+            outline: 2px solid #38bdf8;
+            align-items: flex-start;
+        }
         .info h3 { margin: 0 0 4px 0; font-size: 1.1em; }
         .ip { color: #94a3b8; font-family: monospace; font-size: 0.95em; }
         .last-seen { font-size: 0.8em; color: #cbd5e1; margin-top: 6px; }
-        .badge { padding: 6px 12px; border-radius: 20px; font-weight: bold; font-size: 0.85em; }
+        .badge {
+            padding: 6px 12px;
+            border-radius: 20px;
+            font-weight: bold;
+            font-size: 0.85em;
+            white-space: nowrap;
+        }
         .online .badge { background: rgba(34, 197, 94, 0.2); color: #4ade80; }
         .offline .badge { background: rgba(239, 68, 68, 0.2); color: #f87171; }
+
+        .history-inline {
+            margin-top: 12px;
+            padding-top: 10px;
+            border-top: 1px solid #475569;
+            width: 100%;
+        }
+        .history-inline-title {
+            color: #e2e8f0;
+            font-size: 0.82em;
+            font-weight: 700;
+            margin-bottom: 7px;
+        }
+        .history-row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 12px;
+            padding: 7px 0;
+            border-top: 1px solid #334155;
+        }
+        .history-time { color: #cbd5e1; font-family: monospace; font-size: 0.82em; }
+        .history-status {
+            font-size: 0.72em;
+            font-weight: bold;
+            padding: 4px 9px;
+            border-radius: 20px;
+        }
+        .history-status.online { color: #4ade80; background: rgba(34,197,94,.15); }
+        .history-status.offline { color: #f87171; background: rgba(239,68,68,.15); }
+        .empty-history { color: #94a3b8; font-size: 0.85em; }
+        .hint { color: #94a3b8; font-size: 0.82em; margin: 0 0 12px; }
+        .card-content { flex: 1; min-width: 0; }
+        .card-info { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+        .card-info .info { min-width: 0; }
+        .card-info .badge { flex-shrink: 0; }
+
+        .overlay-screen {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 75vh;
+            text-align: center;
+            background: #1e293b;
+            border-radius: 14px;
+            padding: 40px 25px;
+            border: 1px solid #334155;
+        }
+        .overlay-icon {
+            font-size: 3.5rem;
+            margin-bottom: 16px;
+        }
+        .overlay-title {
+            font-size: 1.5rem;
+            font-weight: 700;
+            margin: 0 0 10px 0;
+            color: #f8fafc;
+        }
+        .overlay-desc {
+            color: #94a3b8;
+            max-width: 420px;
+            line-height: 1.6;
+            margin: 0;
+            font-size: 0.95rem;
+        }
+        .hidden { display: none !important; }
     </style>
 </head>
 <body>
     <div class="container">
-        <h2>Monitoring Koneksi Pelanggan</h2>
-        <div class="subtitle" id="last-update">Menghubungkan ke broker MQTT...</div>
-        <div id="list-container"></div>
+        <div id="loading-screen" class="overlay-screen">
+            <div class="overlay-icon">⏳</div>
+            <h2 class="overlay-title">Memeriksa Status Sistem...</h2>
+            <p class="overlay-desc">Mohon tunggu sebentar.</p>
+        </div>
+
+        <div id="maintenance-screen" class="overlay-screen hidden">
+            <div class="overlay-icon">🛠️</div>
+            <h2 class="overlay-title">Sistem Sedang Dalam Perbaikan</h2>
+            <p class="overlay-desc">
+                Layanan monitoring sementara dinonaktifkan untuk pemeliharaan sistem. 
+                Silakan coba beberapa saat lagi.
+            </p>
+        </div>
+
+        <div id="main-app" class="hidden">
+            <h2>Monitoring Koneksi Pelanggan</h2>
+            <div class="subtitle" id="last-update">Menghubungkan ke broker MQTT...</div>
+            <p class="hint">Tekan salah satu kartu pelanggan untuk melihat lima hasil ping terakhir.</p>
+
+            <div id="list-container"></div>
+        </div>
     </div>
 
     <script>
-        const TOPIC = "monitoring/gc_surabaya_rahasia_998877/status";
+        const CONTROL_API_URL = "https://api.github.com/repos/kappa6666/tes/contents/1d1.txt";
+        
+        const TOPIC = "monitoring/gc_surabaya_rahasia_998878/status";
         const BROKER_URL = "wss://broker.emqx.io:8084/mqtt";
 
+        const loadingScreen = document.getElementById("loading-screen");
+        const maintenanceScreen = document.getElementById("maintenance-screen");
+        const mainApp = document.getElementById("main-app");
         const statusEl = document.getElementById("last-update");
-        const client = mqtt.connect(BROKER_URL, {
-            reconnectPeriod: 3000,
-            connectTimeout: 10000
-        });
+        const listContainer = document.getElementById("list-container");
 
-        client.on("connect", () => {
-            statusEl.innerText = "Terhubung ke broker. Menunggu data dari laptop...";
-            client.subscribe(TOPIC, (err) => {
-                if (err) {
-                    statusEl.innerText = "Gagal subscribe topik: " + err.message;
+        let latestData = [];
+        let selectedIp = null;
+        let mqttClient = null;
+        let currentSystemState = null;
+
+        async function checkSystemSwitch() {
+            try {
+                const response = await fetch(`${CONTROL_API_URL}?ref=main&_=${Date.now()}`, {
+                    headers: {
+                        "Accept": "application/vnd.github.v3+json"
+                    },
+                    cache: "no-store"
+                });
+
+                if (!response.ok) throw new Error("HTTP " + response.status);
+
+                const data = await response.json();
+                const decodedText = atob(data.content.replace(/\s/g, "")).trim().toLowerCase();
+
+                if (decodedText === "off") {
+                    activateMaintenance();
+                } else if (decodedText === "on") {
+                    activateApp();
+                } else {
+                    activateMaintenance();
+                }
+            } catch (error) {
+                console.error("Error cek pengaman:", error);
+                if (currentSystemState === null) {
+                    activateMaintenance();
+                }
+            }
+        }
+
+        function activateApp() {
+            if (currentSystemState === "on") return;
+            currentSystemState = "on";
+
+            loadingScreen.classList.add("hidden");
+            maintenanceScreen.classList.add("hidden");
+            mainApp.classList.remove("hidden");
+
+            if (!mqttClient) {
+                initMQTT();
+            }
+        }
+
+        function activateMaintenance() {
+            if (currentSystemState === "off") return;
+            currentSystemState = "off";
+
+            loadingScreen.classList.add("hidden");
+            mainApp.classList.add("hidden");
+            maintenanceScreen.classList.remove("hidden");
+
+            if (mqttClient) {
+                mqttClient.end(true);
+                mqttClient = null;
+            }
+        }
+
+        function initMQTT() {
+            statusEl.innerText = "Menghubungkan ke broker MQTT...";
+            mqttClient = mqtt.connect(BROKER_URL, {
+                reconnectPeriod: 3000,
+                connectTimeout: 10000
+            });
+
+            mqttClient.on("connect", () => {
+                statusEl.innerText = "Terhubung ke broker. Menunggu data dari laptop...";
+                mqttClient.subscribe(TOPIC, (err) => {
+                    if (err) {
+                        statusEl.innerText = "Gagal subscribe topik: " + err.message;
+                    }
+                });
+            });
+
+            mqttClient.on("reconnect", () => {
+                statusEl.innerText = "Mencoba menghubungkan ulang ke broker...";
+            });
+
+            mqttClient.on("error", (err) => {
+                statusEl.innerText = "Error koneksi MQTT: " +
+                    (err && err.message ? err.message : "Gagal terhubung");
+            });
+
+            mqttClient.on("offline", () => {
+                statusEl.innerText = "Koneksi ke broker terputus (offline). Cek internet/port 8084.";
+            });
+
+            mqttClient.on("message", (topic, message) => {
+                if (currentSystemState !== "on") return;
+                try {
+                    const payload = JSON.parse(message.toString());
+                    statusEl.innerText = "Update terakhir dari laptop: " +
+                        (payload.updated_at || "-");
+
+                    latestData = Array.isArray(payload.data) ? payload.data : [];
+                    renderCards();
+                } catch (e) {
+                    statusEl.innerText = "Data diterima, tetapi format JSON tidak valid.";
                 }
             });
-        });
+        }
 
-        client.on("reconnect", () => {
-            statusEl.innerText = "Mencoba menghubungkan ulang ke broker...";
-        });
+        function buildHistory(item) {
+            const wrapper = document.createElement("div");
+            wrapper.className = "history-inline";
 
-        client.on("error", (err) => {
-            statusEl.innerText = "Error koneksi MQTT: " + (err && err.message ? err.message : "Gagal terhubung");
-        });
+            const heading = document.createElement("div");
+            heading.className = "history-inline-title";
+            heading.textContent = "5 ping terakhir";
+            wrapper.appendChild(heading);
 
-        client.on("offline", () => {
-            statusEl.innerText = "Koneksi ke broker terputus (offline). Cek internet/port 8084.";
-        });
+            const history = Array.isArray(item.history)
+                ? item.history.slice(-5).reverse()
+                : [];
 
-        client.on("message", (topic, message) => {
-            try {
-                const payload = JSON.parse(message.toString());
-                statusEl.innerText = "Update terakhir dari laptop: " + (payload.updated_at || "-");
-
-                const container = document.getElementById("list-container");
-                container.innerHTML = "";
-
-                (payload.data || []).forEach(item => {
-                    const isOnline = item.status === "ONLINE";
-                    const card = document.createElement("div");
-                    card.className = `card ${isOnline ? 'online' : 'offline'}`;
-
-                    card.innerHTML = `
-                        <div class="info">
-                            <h3>${item.name}</h3>
-                            <div class="ip">${item.ip}</div>
-                            <div class="last-seen">Last ping konek: <strong>${item.last_online}</strong></div>
-                        </div>
-                        <div class="badge">${item.status}</div>
-                    `;
-                    container.appendChild(card);
-                });
-            } catch (e) {
-                statusEl.innerText = "Data diterima, tetapi format JSON tidak valid.";
+            if (history.length === 0) {
+                const empty = document.createElement("div");
+                empty.className = "empty-history";
+                empty.textContent = "Belum ada riwayat ping.";
+                wrapper.appendChild(empty);
+                return wrapper;
             }
-        });
+
+            history.forEach(record => {
+                const row = document.createElement("div");
+                row.className = "history-row";
+
+                const time = document.createElement("span");
+                time.className = "history-time";
+                time.textContent = record.time || "-";
+
+                const status = document.createElement("span");
+                const isOnline = record.status === "ONLINE";
+                status.className = "history-status " + (isOnline ? "online" : "offline");
+                status.textContent = record.status || "UNKNOWN";
+
+                row.appendChild(time);
+                row.appendChild(status);
+                wrapper.appendChild(row);
+            });
+
+            return wrapper;
+        }
+
+        function renderCards() {
+            listContainer.innerHTML = "";
+
+            latestData.forEach(item => {
+                const isOnline = item.status === "ONLINE";
+                const card = document.createElement("div");
+                card.className = "card " + (isOnline ? "online" : "offline");
+
+                if (item.ip === selectedIp) {
+                    card.classList.add("selected");
+                }
+
+                const cardContent = document.createElement("div");
+                cardContent.className = "card-content";
+
+                const cardInfo = document.createElement("div");
+                cardInfo.className = "card-info";
+
+                const info = document.createElement("div");
+                info.className = "info";
+
+                const name = document.createElement("h3");
+                name.textContent = item.name;
+
+                const ip = document.createElement("div");
+                ip.className = "ip";
+                ip.textContent = item.ip;
+
+                const lastSeen = document.createElement("div");
+                lastSeen.className = "last-seen";
+                lastSeen.textContent = "Last ping konek: " + (item.last_online || "-");
+
+                info.appendChild(name);
+                info.appendChild(ip);
+                info.appendChild(lastSeen);
+
+                const badge = document.createElement("div");
+                badge.className = "badge";
+                badge.textContent = item.status;
+
+                cardInfo.appendChild(info);
+                cardInfo.appendChild(badge);
+                cardContent.appendChild(cardInfo);
+
+                if (item.ip === selectedIp) {
+                    cardContent.appendChild(buildHistory(item));
+                }
+
+                card.appendChild(cardContent);
+
+                card.addEventListener("click", () => {
+                    selectedIp = selectedIp === item.ip ? null : item.ip;
+                    renderCards();
+                });
+
+                listContainer.appendChild(card);
+            });
+        }
+
+        checkSystemSwitch();
+        setInterval(checkSystemSwitch, 60000);
     </script>
 </body>
 </html>
