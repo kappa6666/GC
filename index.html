@@ -118,6 +118,12 @@
             margin: 0;
             font-size: 0.95rem;
         }
+        .debug-info {
+            margin-top: 18px;
+            font-size: 0.78rem;
+            color: #64748b;
+            font-family: monospace;
+        }
         .hidden { display: none !important; }
     </style>
 </head>
@@ -136,6 +142,7 @@
                 Layanan monitoring sementara dinonaktifkan untuk pemeliharaan sistem. 
                 Silakan coba beberapa saat lagi.
             </p>
+            <div class="debug-info" id="debug-status"></div>
         </div>
 
         <div id="main-app" class="hidden">
@@ -149,8 +156,9 @@
 
     <script>
         const CONTROL_API_URL = "https://api.github.com/repos/kappa6666/tes/contents/1d1.txt";
+        const CONTROL_RAW_URL = "https://raw.githubusercontent.com/kappa6666/tes/main/1d1.txt";
         
-        const TOPIC = "monitoring/gc_surabaya_rahasia_998878/status";
+        const TOPIC = "monitoring/gc_surabaya_rahasia_998877/status";
         const BROKER_URL = "wss://broker.emqx.io:8084/mqtt";
 
         const loadingScreen = document.getElementById("loading-screen");
@@ -158,37 +166,53 @@
         const mainApp = document.getElementById("main-app");
         const statusEl = document.getElementById("last-update");
         const listContainer = document.getElementById("list-container");
+        const debugStatus = document.getElementById("debug-status");
 
         let latestData = [];
         let selectedIp = null;
         let mqttClient = null;
         let currentSystemState = null;
 
-        async function checkSystemSwitch() {
+        async function fetchControlText() {
+            // 1. Coba lewat GitHub API dulu (real-time tanpa cache)
             try {
-                const response = await fetch(`${CONTROL_API_URL}?ref=main&_=${Date.now()}`, {
-                    headers: {
-                        "Accept": "application/vnd.github.v3+json"
-                    },
+                const apiRes = await fetch(`${CONTROL_API_URL}?ref=main&_=${Date.now()}`, {
+                    headers: { "Accept": "application/vnd.github.v3+json" },
                     cache: "no-store"
                 });
+                if (apiRes.ok) {
+                    const data = await apiRes.json();
+                    return atob(data.content.replace(/\s/g, "")).trim().toLowerCase();
+                }
+            } catch (e) {
+                // Lanjut ke fallback raw
+            }
 
-                if (!response.ok) throw new Error("HTTP " + response.status);
+            // 2. Fallback ke Raw GitHub (jika API terkena rate-limit 60/jam)
+            const rawRes = await fetch(`${CONTROL_RAW_URL}?t=${Date.now()}`, {
+                cache: "no-store"
+            });
+            if (!rawRes.ok) {
+                throw new Error(`Gagal akses GitHub (HTTP ${rawRes.status}). Pastikan repo Public.`);
+            }
+            return (await rawRes.text()).trim().toLowerCase();
+        }
 
-                const data = await response.json();
-                const decodedText = atob(data.content.replace(/\s/g, "")).trim().toLowerCase();
+        async function checkSystemSwitch() {
+            try {
+                const text = await fetchControlText();
 
-                if (decodedText === "off") {
-                    activateMaintenance();
-                } else if (decodedText === "on") {
+                if (text.includes("off")) {
+                    activateMaintenance("Status file: OFF");
+                } else if (text.includes("on")) {
                     activateApp();
                 } else {
-                    activateMaintenance();
+                    activateMaintenance(`Isi file tidak dikenali: "${text}"`);
                 }
             } catch (error) {
                 console.error("Error cek pengaman:", error);
                 if (currentSystemState === null) {
-                    activateMaintenance();
+                    activateMaintenance(error.message);
                 }
             }
         }
@@ -206,9 +230,9 @@
             }
         }
 
-        function activateMaintenance() {
-            if (currentSystemState === "off") return;
+        function activateMaintenance(reason = "") {
             currentSystemState = "off";
+            if (debugStatus) debugStatus.textContent = reason;
 
             loadingScreen.classList.add("hidden");
             mainApp.classList.add("hidden");
@@ -366,7 +390,7 @@
         }
 
         checkSystemSwitch();
-        setInterval(checkSystemSwitch, 60000);
+        setInterval(checkSystemSwitch, 45000);
     </script>
 </body>
 </html>
